@@ -25,13 +25,6 @@ import ma.pixiedust.app.core.WpaCracker;
 import ma.pixiedust.app.ui.CrackActivity;
 import ma.pixiedust.app.ui.ScanActivity;
 
-/**
- * Keeps the process alive while a long operation runs, and (in crack mode)
- * updates the notification every second with progress + ETA. When the crack
- * finishes, the same foreground service stays alive with a "result"
- * notification so the in-memory result is not lost; tapping it opens
- * CrackActivity, swiping it away stops the service.
- */
 public class AttackService extends Service {
 
     private static final String CHANNEL_ID = "pixie_attempt";
@@ -39,13 +32,16 @@ public class AttackService extends Service {
     private static final String ACTION_START = "ma.pixiedust.app.ATTEMPT_START";
     private static final String ACTION_STOP = "ma.pixiedust.app.ATTEMPT_STOP";
     private static final String EXTRA_CRACK = "ma.pixiedust.app.CRACK_MODE";
+    private static final String EXTRA_HASH_PATH = "ma.pixiedust.app.HASH_PATH";
+    private static final String EXTRA_WORD_PATH = "ma.pixiedust.app.WORD_PATH";
+    private static final String EXTRA_WORD_TOTAL = "ma.pixiedust.app.WORD_TOTAL";
 
-    /** SPECIAL_USE type value; safe even if compileSdk < 34. */
     private static final int FGS_TYPE_SPECIAL_USE = 0x40000000;
 
     private PowerManager.WakeLock wakeLock;
     private boolean crackMode;
     private boolean resultShown;
+    private Thread crackThread;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
 
@@ -63,17 +59,31 @@ public class AttackService extends Service {
     };
 
     public static void start(Context context) {
-        startInternal(context, false);
+        startInternal(context, false, null, null, 0);
     }
 
     public static void startForCrack(Context context) {
-        startInternal(context, true);
+        startInternal(context, true, null, null, 0);
     }
 
-    private static void startInternal(Context context, boolean crack) {
+    public static void startCrack(Context context, String hashPath, String wordPath, int wordTotal) {
+        startInternal(context, true, hashPath, wordPath, wordTotal);
+    }
+
+    private static void startInternal(Context context, boolean crack,
+                                      String hashPath, String wordPath, int wordTotal) {
         Intent intent = new Intent(context, AttackService.class)
                 .setAction(ACTION_START)
                 .putExtra(EXTRA_CRACK, crack);
+        if (hashPath != null) {
+            intent.putExtra(EXTRA_HASH_PATH, hashPath);
+        }
+        if (wordPath != null) {
+            intent.putExtra(EXTRA_WORD_PATH, wordPath);
+        }
+        if (wordTotal > 0) {
+            intent.putExtra(EXTRA_WORD_TOTAL, wordTotal);
+        }
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent);
@@ -104,13 +114,7 @@ public class AttackService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        // System restart after process kill: nothing left to keep alive.
         if (intent == null) {
-            Notification n = buildStaticNotification();
-            try {
-                startForeground(NOTIFICATION_ID, n);
-            } catch (Exception ignored) {
-            }
             stopEverything();
             return START_NOT_STICKY;
         }
@@ -146,6 +150,29 @@ public class AttackService extends Service {
 
         if (wakeLock != null && !wakeLock.isHeld()) {
             wakeLock.acquire();
+        }
+
+        final String hashPath = intent.getStringExtra(EXTRA_HASH_PATH);
+        final String wordPath = intent.getStringExtra(EXTRA_WORD_PATH);
+        final int wordTotal = intent.getIntExtra(EXTRA_WORD_TOTAL, 0);
+
+        if (crackMode && hashPath != null && !hashPath.isEmpty()
+                && wordPath != null && !wordPath.isEmpty() && wordTotal > 0) {
+            WpaCracker cracker = PixieApp.from(this).cracker();
+            if (cracker != null && !cracker.running) {
+                if (crackThread == null || !crackThread.isAlive()) {
+                    crackThread = new Thread(() -> {
+                        try {
+                            WpaCracker c = PixieApp.from(this).cracker();
+                            if (c != null && !c.running) {
+                                c.start(hashPath, wordPath, wordTotal);
+                            }
+                        } catch (Exception ignored) {
+                        }
+                    }, "pixie-crack-start");
+                    crackThread.start();
+                }
+            }
         }
 
         handler.removeCallbacks(ticker);
@@ -268,7 +295,6 @@ public class AttackService extends Service {
                 this, 0, open,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
 
-        // Swiping the result notification stops the service.
         Intent stop = new Intent(this, AttackService.class).setAction(ACTION_STOP);
         PendingIntent delete = PendingIntent.getService(
                 this, 1, stop,
