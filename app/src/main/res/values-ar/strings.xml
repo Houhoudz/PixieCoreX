@@ -732,4 +732,15 @@
     <string name="crack_leave_title">جاري الكسر</string>
     <string name="crack_leave_body">تحب يكمل الكسر في الخلفية؟ تقدر ترجع لهاذ الشاشة في أي وقت.</string>
     <string name="crack_leave_background">خليه في الخلفية</string>
+
+    <!-- Background cracking: notification -->
+    <string name="service_crack_title">جاري الكسر · %1$s</string>
+    <string name="service_crack_found_title">تم كسر الشبكة</string>
+    <string name="service_crack_found_text">كلمة المرور: %1$s</string>
+    <string name="service_crack_found_hint">اضغط لفتح شاشة الكسر</string>
+    <string name="service_crack_result_hint">اضغط لفتح شاشة الكسر</string>
+    <string name="service_crack_stopped_title">توقف الكسر</string>
+    <string name="service_crack_done_title">انتهى الكسر</string>
+    <string name="service_crack_done_text">لم يُعثر على كلمة المرور</string>
+    <string name="service_crack_error_title">فشل الكسر</string>
 </resources>
