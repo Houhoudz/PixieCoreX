@@ -727,4 +727,9 @@
     <string name="audit_result_evil_twin_count">%1$d نقاط وصول تستخدم هذا الاسم</string>
     <string name="audit_result_evil_twin_weak">تحذير: إحداها أقل أمانًا (تخفيض محتمل)</string>
     <string name="audit_result_evil_twin_vendor">شركات مصنّعة مختلفة تستجيب للاسم نفسه</string>
+
+    <!-- Background cracking: leave dialog -->
+    <string name="crack_leave_title">جاري الكسر</string>
+    <string name="crack_leave_body">تحب يكمل الكسر في الخلفية؟ تقدر ترجع لهاذ الشاشة في أي وقت.</string>
+    <string name="crack_leave_background">خليه في الخلفية</string>
 </resources>
