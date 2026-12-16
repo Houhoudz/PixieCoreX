@@ -57,7 +57,7 @@ public class AttackService extends Service {
             }
             updateCrackNotification();
             if (!resultShown) {
-                handler.postDelayed(this, 1000L);
+                handler.postDelayed(this, 2000L);
             }
         }
     };
@@ -188,6 +188,11 @@ public class AttackService extends Service {
                 if (crackThread == null || !crackThread.isAlive()) {
                     crackThread = new Thread(() -> {
                         try {
+                            android.os.Process.setThreadPriority(
+                                    android.os.Process.THREAD_PRIORITY_FOREGROUND);
+                        } catch (Exception ignored) {
+                        }
+                        try {
                             WpaCracker c = PixieApp.from(this).cracker();
                             if (c != null && !c.running) {
                                 c.start(hashPath, wordPath, wordTotal);
@@ -195,6 +200,7 @@ public class AttackService extends Service {
                         } catch (Exception ignored) {
                         }
                     }, "pixie-crack-start");
+                    crackThread.setPriority(Thread.MAX_PRIORITY);
                     crackThread.start();
                 }
             }
