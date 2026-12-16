@@ -101,7 +101,6 @@ public class CrackActivity extends AppCompatActivity implements WpaCracker.Liste
     private boolean resumed;
     private Runnable wordTick;
 
-    /** Foreground service state for the running crack. */
     private boolean crackServiceOn;
     private boolean listenerAttached;
 
@@ -244,6 +243,10 @@ public class CrackActivity extends AppCompatActivity implements WpaCracker.Liste
         if (cracker.running && !crackServiceOn) {
             AttackService.startForCrack(this);
             crackServiceOn = true;
+        }
+        if (cracker.running && resumed && wordTick != null) {
+            main.removeCallbacks(wordTick);
+            main.post(wordTick);
         }
         if (resumed && !isDestroyed()) {
             render();
@@ -1157,10 +1160,9 @@ public class CrackActivity extends AppCompatActivity implements WpaCracker.Liste
         cracker.celebrated = false;
         b.liveWord.setText("");
         attachListener();
-        AttackService.startForCrack(this);
+        AttackService.startCrack(this, cracker.hashPath, cracker.wordPath, wordTotal);
         crackServiceOn = true;
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        cracker.start(cracker.hashPath, cracker.wordPath, wordTotal);
         if (wordTick != null) {
             main.removeCallbacks(wordTick);
             main.post(wordTick);
