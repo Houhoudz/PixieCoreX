@@ -150,7 +150,7 @@ public class CrackActivity extends AppCompatActivity implements WpaCracker.Liste
                 if (!word.equals(b.liveWord.getText().toString())) {
                     b.liveWord.setText(word);
                 }
-                main.postDelayed(this, 33);
+                main.postDelayed(this, 120);
             }
         };
 
