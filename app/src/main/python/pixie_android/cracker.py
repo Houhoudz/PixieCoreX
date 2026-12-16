@@ -383,7 +383,11 @@ def crack(hash_path: str, word_path: str, threads: int = 2, total: int = 0,
     for thread in pool:
         thread.start()
 
-    last_tested, last_at = 0, time.monotonic()
+    # Rolling 3-second window: chunks complete in bursts, so a 250ms sample
+    # jitters wildly (2000..8000). Averaging over 3s smooths the display
+    # while still reacting to thermal throttling within a few seconds.
+    SPEED_WINDOW = 3.0
+    speed_samples = [(started, 0)]  # (monotonic_time, tested)
     last_word = None
     next_report = 0.0
     try:
@@ -410,8 +414,14 @@ def crack(hash_path: str, word_path: str, threads: int = 2, total: int = 0,
             next_report = now + REPORT_SECONDS
             tried = state["tried"]
             tested = state["tested"]
-            speed = (tested - last_tested) / (now - last_at) if now > last_at else 0.0
-            last_tested, last_at = tested, now
+            speed_samples.append((now, tested))
+            cutoff = now - SPEED_WINDOW
+            while len(speed_samples) > 2 and speed_samples[0][0] < cutoff:
+                speed_samples.pop(0)
+            t0, v0 = speed_samples[0]
+            t1, v1 = speed_samples[-1]
+            span = t1 - t0
+            speed = (v1 - v0) / span if span > 0.05 else 0.0
             if on_progress is not None:
                 try:
                     on_progress(tried, total, speed)
