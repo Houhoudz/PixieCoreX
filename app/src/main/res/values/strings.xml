@@ -727,4 +727,9 @@
     <string name="audit_result_evil_twin_count">%1$d access points use this name</string>
     <string name="audit_result_evil_twin_weak">Warning: one of them is less secure (possible downgrade)</string>
     <string name="audit_result_evil_twin_vendor">Different manufacturers answer to the same name</string>
+
+    <!-- Background cracking: leave dialog -->
+    <string name="crack_leave_title">Cracking in progress</string>
+    <string name="crack_leave_body">Keep cracking in the background? You can come back to this screen at any time.</string>
+    <string name="crack_leave_background">Keep in background</string>
 </resources>
