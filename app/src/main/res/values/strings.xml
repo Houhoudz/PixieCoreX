@@ -732,4 +732,15 @@
     <string name="crack_leave_title">Cracking in progress</string>
     <string name="crack_leave_body">Keep cracking in the background? You can come back to this screen at any time.</string>
     <string name="crack_leave_background">Keep in background</string>
+
+    <!-- Background cracking: notification -->
+    <string name="service_crack_title">Cracking · %1$s</string>
+    <string name="service_crack_found_title">Network cracked</string>
+    <string name="service_crack_found_text">Password: %1$s</string>
+    <string name="service_crack_found_hint">Tap to open the cracker screen</string>
+    <string name="service_crack_result_hint">Tap to open the cracker screen</string>
+    <string name="service_crack_stopped_title">Cracking stopped</string>
+    <string name="service_crack_done_title">Cracking finished</string>
+    <string name="service_crack_done_text">No password found</string>
+    <string name="service_crack_error_title">Cracking failed</string>
 </resources>
