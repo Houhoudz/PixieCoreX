@@ -210,7 +210,7 @@ public class CrackActivity extends AppCompatActivity implements WpaCracker.Liste
         super.onResume();
         resumed = true;
         attachListener();
-        if (cracker.running && !crackServiceOn) {
+        if (cracker.running) {
             AttackService.startForCrack(this);
             crackServiceOn = true;
         }
@@ -241,15 +241,9 @@ public class CrackActivity extends AppCompatActivity implements WpaCracker.Liste
 
     @Override
     public void onCrackState() {
-        if (cracker.running) {
-            if (!crackServiceOn) {
-                AttackService.startForCrack(this);
-                crackServiceOn = true;
-            }
-        } else if (crackServiceOn) {
-            AttackService.stop(this);
-            crackServiceOn = false;
-            detachListener();
+        if (cracker.running && !crackServiceOn) {
+            AttackService.startForCrack(this);
+            crackServiceOn = true;
         }
         if (resumed && !isDestroyed()) {
             render();
