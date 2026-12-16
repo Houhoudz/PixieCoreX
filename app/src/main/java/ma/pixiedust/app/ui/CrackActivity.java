@@ -9,9 +9,11 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.provider.OpenableColumns;
+import android.provider.Settings;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.EditText;
@@ -1156,6 +1158,7 @@ public class CrackActivity extends AppCompatActivity implements WpaCracker.Liste
             return;
         }
         ensureNotificationPermission();
+        requestIgnoreBatteryOptimization();
         saved = false;
         cracker.celebrated = false;
         b.liveWord.setText("");
@@ -1176,6 +1179,18 @@ public class CrackActivity extends AppCompatActivity implements WpaCracker.Liste
                 != PackageManager.PERMISSION_GRANTED) {
             ActivityCompat.requestPermissions(this,
                     new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQ_NOTIF);
+        }
+    }
+
+    private void requestIgnoreBatteryOptimization() {
+        try {
+            PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+            if (pm != null && !pm.isIgnoringBatteryOptimizations(getPackageName())) {
+                Intent i = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+                i.setData(Uri.parse("package:" + getPackageName()));
+                startActivity(i);
+            }
+        } catch (Exception ignored) {
         }
     }
 
