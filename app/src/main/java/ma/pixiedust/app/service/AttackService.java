@@ -18,8 +18,9 @@ import ma.pixiedust.app.R;
 import ma.pixiedust.app.ui.ScanActivity;
 
 /**
- * Keeps the process (and the USB session) alive while a single attempt runs.
- * One wake lock, one low-importance notification, nothing else.
+ * Keeps the process (and the USB session, or a running crack) alive while a
+ * long operation is in progress. One wake lock, one low-importance
+ * notification, nothing else.
  */
 public class AttackService extends Service {
 
@@ -27,11 +28,27 @@ public class AttackService extends Service {
     private static final int NOTIFICATION_ID = 4001;
     private static final String ACTION_START = "ma.pixiedust.app.ATTEMPT_START";
     private static final String ACTION_STOP = "ma.pixiedust.app.ATTEMPT_STOP";
+    private static final String EXTRA_CRACK = "ma.pixiedust.app.CRACK_MODE";
+
+    /** SPECIAL_USE type value; safe to use as int even if compileSdk < 34. */
+    private static final int FGS_TYPE_SPECIAL_USE = 0x40000000;
 
     private PowerManager.WakeLock wakeLock;
 
+    /** USB capture / handshake attempt (existing behavior). */
     public static void start(Context context) {
-        Intent intent = new Intent(context, AttackService.class).setAction(ACTION_START);
+        startInternal(context, false);
+    }
+
+    /** Offline crack. Uses a type that does not require a connected USB device. */
+    public static void startForCrack(Context context) {
+        startInternal(context, true);
+    }
+
+    private static void startInternal(Context context, boolean crack) {
+        Intent intent = new Intent(context, AttackService.class)
+                .setAction(ACTION_START)
+                .putExtra(EXTRA_CRACK, crack);
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent);
@@ -39,7 +56,7 @@ public class AttackService extends Service {
                 context.startService(intent);
             }
         } catch (Exception ignored) {
-            // The attempt still runs; it just loses the foreground priority.
+            // The operation still runs; it just loses the foreground priority.
         }
     }
 
@@ -85,21 +102,28 @@ public class AttackService extends Service {
                         PendingIntent.FLAG_IMMUTABLE))
                 .build();
 
+        // On START_STICKY restart intent is null; default to crack-safe type.
+        boolean crackMode = intent == null || intent.getBooleanExtra(EXTRA_CRACK, false);
+
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                startForeground(NOTIFICATION_ID, notification,
-                        ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
+            if (Build.VERSION.SDK_INT >= 34) {
+                startForeground(NOTIFICATION_ID, notification, FGS_TYPE_SPECIAL_USE);
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                int type = crackMode
+                        ? ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                        : ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE;
+                startForeground(NOTIFICATION_ID, notification, type);
             } else {
                 startForeground(NOTIFICATION_ID, notification);
             }
         } catch (Exception ignored) {
-            // Android 12+ can refuse FGS start from the background; the attempt continues.
+            // Android 12+ can refuse FGS start from the background; the operation continues.
         }
 
         if (wakeLock != null && !wakeLock.isHeld()) {
-            wakeLock.acquire(15 * 60 * 1000L);
+            wakeLock.acquire(); // no timeout: released in onDestroy / STOP
         }
-        return START_NOT_STICKY;
+        return START_STICKY;
     }
 
     @Override
