@@ -8,6 +8,9 @@ import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
+import android.media.AudioAttributes;
+import android.media.AudioFormat;
+import android.media.AudioTrack;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
@@ -39,6 +42,7 @@ public class AttackService extends Service {
     private static final int FGS_TYPE_SPECIAL_USE = 0x40000000;
 
     private PowerManager.WakeLock wakeLock;
+    private AudioTrack silentTrack;
     private boolean crackMode;
     private boolean resultShown;
     private Thread crackThread;
@@ -135,21 +139,42 @@ public class AttackService extends Service {
                 : buildStaticNotification();
 
         try {
-            if (Build.VERSION.SDK_INT >= 34) {
-                startForeground(NOTIFICATION_ID, notification, FGS_TYPE_SPECIAL_USE);
-            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                int type = crackMode
-                        ? ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-                        : ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE;
-                startForeground(NOTIFICATION_ID, notification, type);
+            if (crackMode) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    startForeground(NOTIFICATION_ID, notification,
+                            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
+                } else {
+                    startForeground(NOTIFICATION_ID, notification);
+                }
             } else {
-                startForeground(NOTIFICATION_ID, notification);
+                if (Build.VERSION.SDK_INT >= 34) {
+                    startForeground(NOTIFICATION_ID, notification, FGS_TYPE_SPECIAL_USE);
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    startForeground(NOTIFICATION_ID, notification,
+                            ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
+                } else {
+                    startForeground(NOTIFICATION_ID, notification);
+                }
             }
         } catch (Exception ignored) {
+            try {
+                if (Build.VERSION.SDK_INT >= 34) {
+                    startForeground(NOTIFICATION_ID, notification, FGS_TYPE_SPECIAL_USE);
+                } else {
+                    startForeground(NOTIFICATION_ID, notification);
+                }
+            } catch (Exception ignored2) {
+            }
         }
 
         if (wakeLock != null && !wakeLock.isHeld()) {
             wakeLock.acquire();
+        }
+
+        if (crackMode) {
+            startSilentAudio();
+        } else {
+            stopSilentAudio();
         }
 
         final String hashPath = intent.getStringExtra(EXTRA_HASH_PATH);
@@ -180,6 +205,53 @@ public class AttackService extends Service {
             handler.post(ticker);
         }
         return START_STICKY;
+    }
+
+    private void startSilentAudio() {
+        if (silentTrack != null) {
+            return;
+        }
+        try {
+            int sampleRate = 8000;
+            int channelMask = AudioFormat.CHANNEL_OUT_MONO;
+            int encoding = AudioFormat.ENCODING_PCM_16BIT;
+            int minBuf = AudioTrack.getMinBufferSize(sampleRate, channelMask, encoding);
+            int samples = Math.max(8000, minBuf / 2);
+            short[] data = new short[samples];
+            for (int i = 0; i < samples; i++) {
+                data[i] = (short) (i % 2 == 0 ? 1 : -1);
+            }
+            AudioTrack track = new AudioTrack.Builder()
+                    .setAudioAttributes(new AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                            .build())
+                    .setAudioFormat(new AudioFormat.Builder()
+                            .setEncoding(encoding)
+                            .setSampleRate(sampleRate)
+                            .setChannelMask(channelMask)
+                            .build())
+                    .setBufferSizeInBytes(samples * 2)
+                    .setTransferMode(AudioTrack.MODE_STATIC)
+                    .build();
+            track.write(data, 0, data.length);
+            track.setLoopPoints(0, data.length, -1);
+            track.setVolume(0.0001f);
+            track.play();
+            silentTrack = track;
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void stopSilentAudio() {
+        if (silentTrack != null) {
+            try {
+                silentTrack.stop();
+                silentTrack.release();
+            } catch (Exception ignored) {
+            }
+            silentTrack = null;
+        }
     }
 
     private void updateCrackNotification() {
@@ -317,6 +389,7 @@ public class AttackService extends Service {
 
     private void stopEverything() {
         handler.removeCallbacks(ticker);
+        stopSilentAudio();
         releaseWakeLock();
         try {
             stopForeground(STOP_FOREGROUND_REMOVE);
@@ -328,6 +401,7 @@ public class AttackService extends Service {
     @Override
     public void onDestroy() {
         handler.removeCallbacks(ticker);
+        stopSilentAudio();
         releaseWakeLock();
         super.onDestroy();
     }
