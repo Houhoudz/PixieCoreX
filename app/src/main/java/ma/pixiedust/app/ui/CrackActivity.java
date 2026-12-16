@@ -1,6 +1,8 @@
 package ma.pixiedust.app.ui;
 
+import android.Manifest;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
@@ -22,6 +24,8 @@ import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.app.ActivityCompat;
+import androidx.core.content.ContextCompat;
 
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
@@ -56,48 +60,28 @@ import ma.pixiedust.app.R;
 import ma.pixiedust.app.core.HistoryStore;
 import ma.pixiedust.app.core.WpaCracker;
 import ma.pixiedust.app.databinding.ActivityCrackBinding;
+import ma.pixiedust.app.service.AttackService;
 
-/**
- * The offline cracker: take a hashcat {@code -m 22000} file and a wordlist, and
- * try every candidate on the phone's CPU with the app's own WPA verifier.
- *
- * <p>Progress lives in the RUN card (percentage, speed, time left and the
- * candidate being tried); the run keeps going while the user leaves the screen.
- */
 public class CrackActivity extends AppCompatActivity implements WpaCracker.Listener {
 
-    /** A content URI for a hash file to open straight away (from a capture). */
     public static final String EXTRA_HASH_URI = "ma.pixiedust.app.extra.HASH_URI";
-    /** A private file path for a hash file, used when no content URI exists. */
     public static final String EXTRA_HASH_PATH = "ma.pixiedust.app.extra.HASH_PATH";
 
-    /** Tokens the Python cracker understands in place of a wordlist path. */
     private static final String SOURCE_BUILTIN = "builtin";
     private static final String SOURCE_SSID = "ssid";
     private static final String SOURCE_MASK = "mask:";
-    /** Same ceiling as pixie_android.cracker.MAX_MASK_KEYSPACE. */
     private static final int MAX_MASK_KEYSPACE = 10_000_000;
 
-    /** Where the project publishes RockYou: one manifest plus a few pieces. */
     private static final String ROCKYOU_BASE = "https://raw.githubusercontent.com/"
             + "mohadexter/Pixie-Dust-capture-handshake-for-android-without-root"
             + "/main/wordlists/";
-    /** The catalog lists every wordlist in that folder. */
     private static final String WORDLIST_CATALOG = "catalog.json";
-    /**
-     * The folder itself, listed. Putting a file there is enough to publish it:
-     * the catalog is only an optional place to give a list a nicer name, a
-     * word count, or pieces that have to be joined.
-     */
     private static final String WORDLIST_LISTING = "https://api.github.com/repos/"
             + "mohadexter/Pixie-Dust-capture-handshake-for-android-without-root"
             + "/contents/wordlists?ref=main";
-    /**
-     * The cache name changed together with the "folder is the only truth"
-     * rule, so an old listing that still named deleted files is not reused
-     * after the update.
-     */
     private static final String LISTING_CACHE = ".listing2.json";
+
+    private static final int REQ_NOTIF = 5001;
 
     private ActivityCrackBinding b;
     private WpaCracker cracker;
@@ -117,6 +101,10 @@ public class CrackActivity extends AppCompatActivity implements WpaCracker.Liste
     private boolean resumed;
     private Runnable wordTick;
 
+    /** Foreground service state for the running crack. */
+    private boolean crackServiceOn;
+    private boolean listenerAttached;
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -125,6 +113,7 @@ public class CrackActivity extends AppCompatActivity implements WpaCracker.Liste
         Ui.paintSystemBars(this);
 
         cracker = PixieApp.from(this).cracker();
+        attachListener();
 
         pickHashes = registerForActivityResult(new ActivityResultContracts.OpenDocument(),
                 uri -> {
@@ -150,9 +139,6 @@ public class CrackActivity extends AppCompatActivity implements WpaCracker.Liste
             return true;
         });
 
-        // Python reports the newest candidate about thirty times a second.
-        // Repainting one monospace line that often is cheap; the progress bar
-        // and the rest of the screen still update at the engine's own beat.
         wordTick = new Runnable() {
             @Override
             public void run() {
@@ -174,8 +160,6 @@ public class CrackActivity extends AppCompatActivity implements WpaCracker.Liste
             }
         });
 
-        // State lives in the application object, so coming back to this screen
-        // shows the same files and the same run, not an empty form.
         if (!cracker.hashPath.isEmpty()) {
             cracker.inspect(cracker.hashPath, this::onHashInfo);
         }
@@ -187,18 +171,13 @@ public class CrackActivity extends AppCompatActivity implements WpaCracker.Liste
         }
         render();
 
-        // The idle estimate should quote this phone, not a desktop guess, so
-        // the core is timed once and the row is redrawn when the number lands.
         cracker.measureEngine(this::render);
 
-        // A handshake or PMKID success can hand its .hc22000 straight to the
-        // cracker, so the user never has to browse for the file again.
         if (savedInstanceState == null) {
             openHandedOffHash();
         }
     }
 
-    /** Loads the hash file named by the launching intent, if there is one. */
     private void openHandedOffHash() {
         Intent intent = getIntent();
         if (intent == null) {
@@ -230,7 +209,11 @@ public class CrackActivity extends AppCompatActivity implements WpaCracker.Liste
     protected void onResume() {
         super.onResume();
         resumed = true;
-        cracker.addListener(this);
+        attachListener();
+        if (cracker.running && !crackServiceOn) {
+            AttackService.startForCrack(this);
+            crackServiceOn = true;
+        }
         render();
         if (cracker.running && wordTick != null) {
             main.removeCallbacks(wordTick);
@@ -244,19 +227,47 @@ public class CrackActivity extends AppCompatActivity implements WpaCracker.Liste
         if (wordTick != null) {
             main.removeCallbacks(wordTick);
         }
-        cracker.removeListener(this);
         super.onPause();
     }
 
     @Override
     protected void onDestroy() {
+        if (!cracker.running) {
+            detachListener();
+        }
         io.shutdownNow();
         super.onDestroy();
     }
 
     @Override
     public void onCrackState() {
-        render();
+        if (cracker.running) {
+            if (!crackServiceOn) {
+                AttackService.startForCrack(this);
+                crackServiceOn = true;
+            }
+        } else if (crackServiceOn) {
+            AttackService.stop(this);
+            crackServiceOn = false;
+            detachListener();
+        }
+        if (resumed && !isDestroyed()) {
+            render();
+        }
+    }
+
+    private void attachListener() {
+        if (!listenerAttached) {
+            cracker.addListener(this);
+            listenerAttached = true;
+        }
+    }
+
+    private void detachListener() {
+        if (listenerAttached) {
+            cracker.removeListener(this);
+            listenerAttached = false;
+        }
     }
 
     // ------------------------------------------------------------------ files
@@ -275,11 +286,6 @@ public class CrackActivity extends AppCompatActivity implements WpaCracker.Liste
             File dest = new File(dir, hashes ? "hashes.hc22000" : "wordlist.txt");
             boolean ok = copy(uri, dest);
 
-            // A capture is not a hash file: convert it first, on the same thread,
-            // because cracking a pcap candidate-by-candidate is far too slow.
-            // The magic bytes decide too, so a capture whose provider hides the
-            // extension (or a plain ".cap") is still converted instead of being
-            // handed to the cracker as if it were an .hc22000.
             if (ok && hashes && (isCaptureName(name) || looksLikeCapture(dest))) {
                 File converted = new File(dir, "converted.hc22000");
                 //noinspection ResultOfMethodCallIgnored
@@ -340,8 +346,6 @@ public class CrackActivity extends AppCompatActivity implements WpaCracker.Liste
         hashMetaText = "";
         hashOk = false;
         cracker.inspect(cracker.hashPath, this::onHashInfo);
-        // The SSID-derived list depends on this file, so its size is only right
-        // once the new hashes are known.
         if (!cracker.wordPath.isEmpty()) {
             cracker.countWords(cracker.wordPath, cracker.hashPath, total -> {
                 wordTotal = total;
@@ -351,17 +355,11 @@ public class CrackActivity extends AppCompatActivity implements WpaCracker.Liste
         render();
     }
 
-    /** Format is detected again in Python; this only decides when to try. */
     private static boolean isCaptureName(String name) {
         String lower = name == null ? "" : name.toLowerCase(Locale.US);
         return lower.endsWith(".pcap") || lower.endsWith(".pcapng") || lower.endsWith(".cap");
     }
 
-    /**
-     * pcap and pcapng announce themselves in their first four bytes, so the
-     * contents are a better hint than the name: Android providers often hand
-     * back a display name without an extension.
-     */
     private static boolean looksLikeCapture(File file) {
         try (InputStream in = new FileInputStream(file)) {
             byte[] head = new byte[4];
@@ -372,11 +370,11 @@ public class CrackActivity extends AppCompatActivity implements WpaCracker.Liste
             int b1 = head[1] & 0xff;
             int b2 = head[2] & 0xff;
             int b3 = head[3] & 0xff;
-            return (b0 == 0xd4 && b1 == 0xc3 && b2 == 0xb2 && b3 == 0xa1)   // pcap LE
-                    || (b0 == 0xa1 && b1 == 0xb2 && b2 == 0xc3 && b3 == 0xd4) // pcap BE
-                    || (b0 == 0x4d && b1 == 0x3c && b2 == 0xb2 && b3 == 0xa1) // ns pcap LE
-                    || (b0 == 0xa1 && b1 == 0xb2 && b2 == 0x3c && b3 == 0x4d) // ns pcap BE
-                    || (b0 == 0x0a && b1 == 0x0d && b2 == 0x0d && b3 == 0x0a); // pcapng
+            return (b0 == 0xd4 && b1 == 0xc3 && b2 == 0xb2 && b3 == 0xa1)
+                    || (b0 == 0xa1 && b1 == 0xb2 && b2 == 0xc3 && b3 == 0xd4)
+                    || (b0 == 0x4d && b1 == 0x3c && b2 == 0xb2 && b3 == 0xa1)
+                    || (b0 == 0xa1 && b1 == 0xb2 && b2 == 0x3c && b3 == 0x4d)
+                    || (b0 == 0x0a && b1 == 0x0d && b2 == 0x0d && b3 == 0x0a);
         } catch (Exception ignored) {
             return false;
         }
@@ -414,7 +412,6 @@ public class CrackActivity extends AppCompatActivity implements WpaCracker.Liste
                 }
             }
         } catch (Exception ignored) {
-            // Fall back to the last path segment.
         }
         String last = uri.getLastPathSegment();
         return last == null ? "file" : last;
@@ -444,11 +441,6 @@ public class CrackActivity extends AppCompatActivity implements WpaCracker.Liste
 
     // ----------------------------------------------------------- word sources
 
-    /**
-     * The word source menu: a file the user picks, or one of the three lists
-     * the app can build by itself. The generated ones never touch the disk, so
-     * a phone without a wordlist can still try the obvious candidates.
-     */
     private void openWordSource() {
         if (cracker.running || importing) {
             return;
@@ -480,14 +472,6 @@ public class CrackActivity extends AppCompatActivity implements WpaCracker.Liste
                 .show();
     }
 
-    /**
-     * The wordlists live in the project's GitHub, not inside the APK. Browsing
-     * the folder is enough to publish a list: the app reads the directory
-     * listing, so a new {@code .gz} shows up without touching any manifest.
-     * {@code catalog.json} still works as an optional override for display
-     * names, word counts and files that had to be split into pieces. A list
-     * already unpacked on disk is reused and never downloaded twice.
-     */
     private void openWordlistCatalog() {
         if (cracker.running || importing) {
             return;
@@ -507,11 +491,6 @@ public class CrackActivity extends AppCompatActivity implements WpaCracker.Liste
             //noinspection ResultOfMethodCallIgnored
             new File(dir, ".listing.json").delete();
 
-            // The folder is the only source of truth: a catalog may *describe*
-            // a file that is really there, never invent one. That is what keeps
-            // a list deleted from GitHub from lingering on the phone, and a
-            // catalog left over from an older visit from offering lists that no
-            // longer exist.
             Set<String> present = new HashSet<>();
             List<WordlistEntry> discovered = readListing(listing, present);
             List<WordlistEntry> entries = new ArrayList<>();
@@ -566,7 +545,6 @@ public class CrackActivity extends AppCompatActivity implements WpaCracker.Liste
         bar.setPadding(pad, pad, pad, pad);
         TextView status = new TextView(this);
         status.setPadding(pad, 0, pad, 0);
-        // "42% · 1.2 MB / 3.5 MB" reads left to right even in an RTL locale.
         status.setTextDirection(View.TEXT_DIRECTION_LTR);
         status.setText(entry.size > 0L
                 ? String.format(Locale.US, "0%%  ·  %s / %s", sizeLabel(0L), sizeLabel(entry.size))
@@ -640,7 +618,6 @@ public class CrackActivity extends AppCompatActivity implements WpaCracker.Liste
         });
     }
 
-    /** Downloads the optional catalog; offline, the last copy is kept. */
     private void fetchCatalog(File dest) {
         File fresh = new File(getCacheDir(), WORDLIST_CATALOG);
         try {
@@ -650,21 +627,12 @@ public class CrackActivity extends AppCompatActivity implements WpaCracker.Liste
                 copy(fresh, dest);
             }
         } catch (Exception ignored) {
-            // Offline: the copy from the last visit still lists the lists.
         } finally {
             //noinspection ResultOfMethodCallIgnored
             fresh.delete();
         }
     }
 
-    /**
-     * Downloads the folder listing that makes the catalog optional.
-     *
-     * It is fetched on every visit, so a file just uploaded to the folder shows
-     * up immediately. The cached copy is only a fallback: if the refresh fails
-     * (offline, or the anonymous 60-requests-an-hour limit), the phone still
-     * shows the lists it saw last.
-     */
     private void fetchListing(File dest) {
         File fresh = new File(getCacheDir(), "wordlists.listing");
         try {
@@ -678,19 +646,12 @@ public class CrackActivity extends AppCompatActivity implements WpaCracker.Liste
                 copy(fresh, dest);
             }
         } catch (Exception ignored) {
-            // Offline or rate-limited: the previous listing still stands.
         } finally {
             //noinspection ResultOfMethodCallIgnored
             fresh.delete();
         }
     }
 
-    /**
-     * Reads the optional catalog, but keeps only the entries whose files the
-     * folder really holds. A stale manifest is then harmless: it can rename a
-     * real list, and it can join pieces that are all present, but it can never
-     * bring back one that was deleted.
-     */
     private static void readCatalog(File file, List<WordlistEntry> out,
                                     Set<String> claimed, Set<String> present) {
         if (!file.isFile() || file.length() == 0L) {
@@ -710,19 +671,12 @@ public class CrackActivity extends AppCompatActivity implements WpaCracker.Liste
                     }
                     claimed.addAll(entry.parts);
                 } catch (Exception ignored) {
-                    // One broken entry must not hide the others.
                 }
             }
         } catch (Exception ignored) {
-            // A truncated catalog is simply an empty one.
         }
     }
 
-    /**
-     * Every file the folder holds, so publishing a list is a file drop. The
-     * names are collected even for files the app ignores, because a catalog
-     * entry is only allowed to describe one of them.
-     */
     private static List<WordlistEntry> readListing(File file, Set<String> present) {
         List<WordlistEntry> out = new ArrayList<>();
         if (!file.isFile() || file.length() == 0L) {
@@ -740,7 +694,6 @@ public class CrackActivity extends AppCompatActivity implements WpaCracker.Liste
                 if (!"file".equals(item.optString("type"))) {
                     continue;
                 }
-                // A name that needs escaping is not worth a download path.
                 if (!name.matches("[A-Za-z0-9._-]+")) {
                     continue;
                 }
@@ -752,21 +705,13 @@ public class CrackActivity extends AppCompatActivity implements WpaCracker.Liste
                     out.add(new WordlistEntry(name,
                             item.optLong("size", 0L), item.optString("sha", "")));
                 } catch (Exception ignored) {
-                    // A name the entry rejects is simply not listed.
                 }
             }
         } catch (Exception ignored) {
-            // A truncated listing is simply an empty one.
         }
         return out;
     }
 
-    /**
-     * One wordlist: either an entry of {@code wordlists/catalog.json} or a file
-     * the folder listing turned up.  {@code sha256} is the catalog's digest of
-     * the finished file; {@code sha1} is git's own blob id from the listing,
-     * which needs no maintenance at all.
-     */
     private static final class WordlistEntry {
         final String id;
         final String name;
@@ -803,7 +748,6 @@ public class CrackActivity extends AppCompatActivity implements WpaCracker.Liste
             }
         }
 
-        /** True when every file this entry needs is really in the folder. */
         boolean existsIn(Set<String> present) {
             if (!parts.isEmpty()) {
                 for (String part : parts) {
@@ -816,7 +760,6 @@ public class CrackActivity extends AppCompatActivity implements WpaCracker.Liste
             return !file.isEmpty() && present.contains(file);
         }
 
-        /** A file found by browsing the folder: its name is its identity. */
         WordlistEntry(String fileName, long bytes, String blob) throws Exception {
             id = idOf(fileName);
             if (id.isEmpty()) {
@@ -831,7 +774,6 @@ public class CrackActivity extends AppCompatActivity implements WpaCracker.Liste
             sha1 = blob;
         }
 
-        /** {@code rockyou-part1.txt.gz} -> {@code rockyou-part1}. */
         private static String idOf(String fileName) {
             String id = fileName;
             for (String suffix : new String[]{".gz", ".zip", ".txt"}) {
@@ -855,7 +797,6 @@ public class CrackActivity extends AppCompatActivity implements WpaCracker.Liste
         }
     }
 
-    /** A download size as a person reads it. */
     private static String sizeLabel(long bytes) {
         if (bytes >= 1024L * 1024L * 1024L) {
             return String.format(Locale.US, "%.1f GB", bytes / (1024.0 * 1024.0 * 1024.0));
@@ -869,11 +810,6 @@ public class CrackActivity extends AppCompatActivity implements WpaCracker.Liste
         return bytes + " B";
     }
 
-    /**
-     * The catalog names the pieces of the gzip and the SHA-256 of the whole
-     * file. Each piece is retried on its own, so a dropped connection costs a
-     * few megabytes instead of the full download.
-     */
     private void downloadParts(WordlistEntry entry, File dest, Progress progress) throws Exception {
         long done = 0L;
         try (FileOutputStream out = new FileOutputStream(dest)) {
@@ -949,13 +885,6 @@ public class CrackActivity extends AppCompatActivity implements WpaCracker.Liste
         }
     }
 
-
-    /**
-     * The listing carries git's own blob id, which is SHA-1 over
-     * {@code "blob <length>\0"} and the bytes.  Comparing it is a free way to
-     * know the download is exactly the file in the folder -- a truncated or
-     * half-written one fails here instead of becoming a short wordlist.
-     */
     private static void verifyGitBlob(File file, String expected) throws Exception {
         if (expected == null || expected.isEmpty()) {
             return;
@@ -976,7 +905,6 @@ public class CrackActivity extends AppCompatActivity implements WpaCracker.Liste
         }
     }
 
-    /** Where the candidate count of an unpacked list is remembered. */
     private static File countFile(File list) {
         return new File(list.getParentFile(), list.getName() + ".count");
     }
@@ -988,7 +916,6 @@ public class CrackActivity extends AppCompatActivity implements WpaCracker.Liste
         try (FileOutputStream out = new FileOutputStream(countFile(list))) {
             out.write(Integer.toString(words).getBytes("US-ASCII"));
         } catch (Exception ignored) {
-            // Losing the cache only costs one recount.
         }
     }
 
@@ -1025,7 +952,6 @@ public class CrackActivity extends AppCompatActivity implements WpaCracker.Liste
         return out.toString();
     }
 
-    /** Download progress: a percentage plus the bytes moved so far. */
     private interface Progress {
         void onProgress(int percent, long done, long total);
     }
@@ -1055,7 +981,6 @@ public class CrackActivity extends AppCompatActivity implements WpaCracker.Liste
                     if (progress != null) {
                         int value = total > 0L
                                 ? (int) Math.min(100L, done * 100L / total) : 0;
-                        // Even without a Content-Length, show the megabytes moving.
                         long step = total > 0L
                                 ? done / (1024L * 1024L) : done / (512L * 1024L);
                         if (value != last || step != lastStep) {
@@ -1074,11 +999,6 @@ public class CrackActivity extends AppCompatActivity implements WpaCracker.Liste
         }
     }
 
-    /**
-     * gzip, zip or plain text: the file decides, not its name.  Returns the
-     * number of candidates in the unpacked text, counted on the way through so
-     * the screen never has to read a 3 GB list twice.
-     */
     private static int unpack(File source, File dest) throws Exception {
         try (BufferedInputStream in = new BufferedInputStream(new FileInputStream(source), 128 * 1024)) {
             in.mark(4);
@@ -1134,8 +1054,6 @@ public class CrackActivity extends AppCompatActivity implements WpaCracker.Liste
         wordTotal = 0;
         int known = readCount(file);
         if (known > 0) {
-            // Counted when it was unpacked; a 139M-line list must not be read
-            // again just to fill in a label.
             wordTotal = known;
             render();
             return;
@@ -1176,7 +1094,6 @@ public class CrackActivity extends AppCompatActivity implements WpaCracker.Liste
         });
     }
 
-    /** A small panel for the mask, with the pattern hashcat users already know. */
     private void askMask() {
         EditText input = new EditText(this);
         input.setSingleLine(true);
@@ -1241,9 +1158,13 @@ public class CrackActivity extends AppCompatActivity implements WpaCracker.Liste
         if (cracker.hashPath.isEmpty() || cracker.wordPath.isEmpty() || wordTotal <= 0) {
             return;
         }
+        ensureNotificationPermission();
         saved = false;
         cracker.celebrated = false;
         b.liveWord.setText("");
+        attachListener();
+        AttackService.startForCrack(this);
+        crackServiceOn = true;
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         cracker.start(cracker.hashPath, cracker.wordPath, wordTotal);
         if (wordTick != null) {
@@ -1251,6 +1172,15 @@ public class CrackActivity extends AppCompatActivity implements WpaCracker.Liste
             main.post(wordTick);
         }
         render();
+    }
+
+    private void ensureNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= 33
+                && ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED) {
+            ActivityCompat.requestPermissions(this,
+                    new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQ_NOTIF);
+        }
     }
 
     private void confirmStop() {
@@ -1268,13 +1198,14 @@ public class CrackActivity extends AppCompatActivity implements WpaCracker.Liste
             return;
         }
         new MaterialAlertDialogBuilder(this)
-                .setTitle(R.string.crack_stop_title)
-                .setMessage(R.string.crack_stop_body)
-                .setNegativeButton(R.string.crack_stop_no, null)
-                .setPositiveButton(R.string.crack_stop, (dialog, which) -> {
+                .setTitle(R.string.crack_leave_title)
+                .setMessage(R.string.crack_leave_body)
+                .setPositiveButton(R.string.crack_leave_background, (dialog, which) -> finish())
+                .setNegativeButton(R.string.crack_stop, (dialog, which) -> {
                     cracker.stop();
                     finish();
                 })
+                .setNeutralButton(R.string.generic_cancel, null)
                 .show();
     }
 
@@ -1355,7 +1286,6 @@ public class CrackActivity extends AppCompatActivity implements WpaCracker.Liste
         }
     }
 
-    /** The big percentage, its speed, and what is left. */
     private void renderRun() {
         int perMille = cracker.total > 0
                 ? (int) Math.min(1000L, 1000L * cracker.tried / cracker.total) : 0;
@@ -1379,7 +1309,6 @@ public class CrackActivity extends AppCompatActivity implements WpaCracker.Liste
         b.liveWord.setText("");
         if (cracker.finished) {
             if (!cracker.error.isEmpty()) {
-                // A run that refused to start says why instead of "0 tried".
                 b.testedText.setText(runError(cracker.error));
             } else if (cracker.found) {
                 b.testedText.setText(getString(R.string.crack_stats_found,
@@ -1394,9 +1323,6 @@ public class CrackActivity extends AppCompatActivity implements WpaCracker.Liste
             return;
         }
         if (hashOk && wordTotal > 0) {
-            // Measured on this phone when the screen opened, already summed
-            // over the threads a run will use; 120/thread is only the fallback
-            // for an ABI without the native core.
             long rate = WpaCracker.engineRate > 0f
                     ? (long) WpaCracker.engineRate : 120L * threads();
             b.testedText.setText(getString(R.string.crack_stats_idle,
@@ -1419,10 +1345,6 @@ public class CrackActivity extends AppCompatActivity implements WpaCracker.Liste
                 ssid, cracker.bssid, cracker.kind));
     }
 
-    /**
-     * A candidate is shown, never stored: drop control characters and cap the
-     * length so a hostile wordlist cannot break the card's layout.
-     */
     private static String sanitizeWord(String word) {
         if (word == null) {
             return "";
@@ -1435,11 +1357,6 @@ public class CrackActivity extends AppCompatActivity implements WpaCracker.Liste
         return out.toString().trim();
     }
 
-    /**
-     * The celebration: one vibration and the same success card the PMKID and
-     * handshake screens use, with the passphrase as the big value. It waits
-     * until the screen is in front so it never lands on another activity.
-     */
     private void maybeSheet() {
         if (!resumed || cracker.celebrated || !cracker.found || cracker.password.isEmpty()) {
             return;
@@ -1474,13 +1391,11 @@ public class CrackActivity extends AppCompatActivity implements WpaCracker.Liste
                 vibrator.vibrate(160L);
             }
         } catch (Exception ignored) {
-            // A phone without a motor still gets the card.
         }
     }
 
     // --------------------------------------------------------------- helpers
 
-    /** A run that stopped before trying anything: say why, in the screen's voice. */
     private String runError(String code) {
         if ("no_valid_hashes".equals(code)) {
             return getString(R.string.crack_error_no_valid);
@@ -1498,8 +1413,6 @@ public class CrackActivity extends AppCompatActivity implements WpaCracker.Liste
     }
 
     private static int threads() {
-        // Every core: measured on a Redmi Note 9 in the real crack screen, 8
-        // threads sustain ~5,900 guesses/s with the four-lane SHA-1 core.
         int cores = Runtime.getRuntime().availableProcessors();
         return Math.max(1, Math.min(8, cores));
     }
