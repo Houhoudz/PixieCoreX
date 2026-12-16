@@ -7,21 +7,16 @@
 
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.VIBRATE" />
-    <!-- Only for Android 9 and older: publishing the pcap to Download/Handshake pixie.
-         Android 10+ uses MediaStore and needs no storage permission. -->
     <uses-permission
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="28" />
-    <!-- Network access exists only for the optional update check: one HTTPS GET
-         of the release manifest and, if the user asks, the APK download. No
-         telemetry, no account, no background traffic. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-    <!-- Installing the verified update still needs the user's explicit tap in the
-         system installer; Pixie Dust never installs anything silently. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <application
@@ -124,10 +119,6 @@
             android:exported="false"
             android:launchMode="singleTop" />
 
-        <!-- DownloadManager tells us when the optional update APK has landed.
-             The broadcast comes from the downloads provider, so it must be
-             exported; every field is re-checked against DownloadManager and the
-             APK signature before anything is offered to the installer. -->
         <receiver
             android:name=".core.UpdateReceiver"
             android:exported="true">
@@ -139,9 +130,12 @@
         <service
             android:name=".service.AttackService"
             android:exported="false"
-            android:foregroundServiceType="connectedDevice" />
+            android:foregroundServiceType="connectedDevice|dataSync|specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="usb_capture_and_offline_wpa_cracking" />
+        </service>
 
-        <!-- Reads back a saved pcap for the "Open file" action, nothing else. -->
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"
